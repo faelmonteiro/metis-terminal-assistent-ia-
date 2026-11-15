@@ -826,11 +826,11 @@ RELATÓRIO FINAL (formato exato)
 		calls := ParseToolCalls(respText)
 
 		if len(calls) == 0 {
-			// Não há chamadas de ferramenta: o agente concluiu a investigação!
+			// Uma resposta sem ferramentas pode ser inconclusiva; não afirma sucesso sem confirmação.
 			cleaned := DeduplicateReportCommands(CleanResponseFinal(respText))
-			banner := fmt.Sprintf("> ╔══════════════════════════════════════════════════════════════════╗\n> ║  🎉 **OBJETIVO CONCLUÍDO COM SUCESSO** (Resolvido em %d passos)    ║\n> ╚══════════════════════════════════════════════════════════════════╝\n\n", step)
+			banner := fmt.Sprintf("> ╔══════════════════════════════════════════════════════════════════╗\n> ║  **RELATÓRIO FINAL DO MODO AUTÔNOMO** (Após %d passos)             ║\n> ╚══════════════════════════════════════════════════════════════════╝\n\n", step)
 			if onProgress != nil {
-				onProgress(step, maxSteps, "", "", "🎉 Concluído com sucesso!", true)
+				onProgress(step, maxSteps, "", "", "Relatório final gerado.", true)
 			}
 			return banner + cleaned, nil
 		}
@@ -941,14 +941,12 @@ RELATÓRIO FINAL (formato exato)
 				onProgress(step, maxSteps, "", "", fmt.Sprintf("Executando no terminal Kitty: $ %s", cmd), false)
 			}
 
-			// Remove arquivos de status antigos para esperar o novo
-			if km.WindowID != "" {
-				_ = os.Remove(fmt.Sprintf("/tmp/metis_status_%s", km.WindowID))
+			if err := km.ClearCommandStatus(); err != nil {
+				return "", err
 			}
-			_ = os.Remove("/tmp/metis_last_status")
 
 			// Envia o comando diretamente à janela de trabalho do Kitty com autoEnter
-			if err := km.SendText(cmd, true); err != nil {
+			if err := km.SendTextToTerminal(cmd, true); err != nil {
 				AutoAuditLog(fmt.Sprintf("FALHA: %s (%v)", cmd, err))
 				currentContext += fmt.Sprintf("\n[Assistente]: %s\n<tool_result>\nErro ao enviar comando ao terminal Kitty: %v\n</tool_result>", respText, err)
 				if onProgress != nil {
@@ -956,34 +954,14 @@ RELATÓRIO FINAL (formato exato)
 				}
 				continue
 			}
-			AutoAuditLog(fmt.Sprintf("EXECUTADO: %s", cmd))
-
-			// Aguarda o término da execução (espera hook ZSH ou timeout)
-			waited := 0
-			maxWait := 60 // 6 segundos (60 iterações com backoff)
-			statusFile := "/tmp/metis_last_status"
-			if km.WindowID != "" {
-				statusFile = fmt.Sprintf("/tmp/metis_status_%s", km.WindowID)
-			}
-			baseDelay := 150 * time.Millisecond
-
-			for waited < maxWait {
+			if err := km.WaitForCommandStatus(ctx, kitty.CommandStatusTimeout); err != nil {
 				if ctx.Err() != nil {
 					return "", ctx.Err()
 				}
-				if _, err := os.Stat(statusFile); err == nil {
-					time.Sleep(100 * time.Millisecond)
-					break
-				}
-
-				// Backoff exponencial simples: 150ms, 200ms, 250ms... máx 500ms
-				delay := baseDelay + time.Duration(waited*50)*time.Millisecond
-				if delay > 500*time.Millisecond {
-					delay = 500 * time.Millisecond
-				}
-				time.Sleep(delay)
-				waited++
+				AutoAuditLog(fmt.Sprintf("SEM_CONFIRMACAO_DE_TERMINO: %s (%v)", cmd, err))
+				return "", fmt.Errorf("não foi possível confirmar o término do comando %q: %w; a execução autônoma foi interrompida e o comando pode continuar rodando no terminal", cmd, err)
 			}
+			AutoAuditLog(fmt.Sprintf("EXECUTADO: %s", cmd))
 
 			// Recaptura a tela atualizada do Kitty
 			newScreen := km.GetScreenBuffer(screenLines)

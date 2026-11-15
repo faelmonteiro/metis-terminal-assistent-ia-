@@ -24,6 +24,8 @@ type KittyManager struct {
 	PID      string
 }
 
+const CommandStatusTimeout = 30 * time.Second
+
 // IsSocketAlive verifica em tempo real se o socket do Kitty responde.
 func IsSocketAlive(sock string) bool {
 	if strings.TrimSpace(sock) == "" {
@@ -361,15 +363,26 @@ func (km *KittyManager) GetLastCommandStatus() (cmdName string, exitCode string,
 
 // SendText envia código limpo para a janela original do Kitty via stdin com limpeza de prompt (Ctrl+U)
 func (km *KittyManager) SendText(code string, autoEnter bool) error {
+	return km.sendText(code, autoEnter, true)
+}
+
+// SendTextToTerminal envia um comando ao Kitty sem recorrer à área de transferência.
+func (km *KittyManager) SendTextToTerminal(code string, autoEnter bool) error {
+	return km.sendText(code, autoEnter, false)
+}
+
+func (km *KittyManager) sendText(code string, autoEnter, allowClipboardFallback bool) error {
 	cleanCode := RemoveComments(code)
 	if strings.TrimSpace(cleanCode) == "" {
 		return fmt.Errorf("nenhum comando válido para enviar")
 	}
 
 	if km.Socket == "" || !IsSocketAlive(km.Socket) {
-		// Fallback para área de transferência se Kitty não estiver acessível
-		_ = copyClipboard(cleanCode)
-		return nil
+		if allowClipboardFallback {
+			_ = copyClipboard(cleanCode)
+			return nil
+		}
+		return fmt.Errorf("terminal Kitty não está acessível; o comando não foi enviado")
 	}
 
 	matchArgs := []string{}
@@ -431,6 +444,51 @@ func (km *KittyManager) SendText(code string, autoEnter bool) error {
 	}
 
 	return fmt.Errorf("falha ao enviar comando após %d tentativas: %w", maxRetries, lastErr)
+}
+
+func (km *KittyManager) commandStatusFile() string {
+	if km.WindowID != "" {
+		return fmt.Sprintf("/tmp/metis_status_%s", km.WindowID)
+	}
+	return "/tmp/metis_last_status"
+}
+
+// ClearCommandStatus remove o resultado anterior para que a próxima espera não o confunda com o atual.
+func (km *KittyManager) ClearCommandStatus() error {
+	if err := os.Remove(km.commandStatusFile()); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("não foi possível limpar o status anterior do comando: %w", err)
+	}
+	return nil
+}
+
+// WaitForCommandStatus aguarda o hook do terminal registrar o término do último comando.
+func (km *KittyManager) WaitForCommandStatus(ctx context.Context, timeout time.Duration) error {
+	if timeout <= 0 {
+		return fmt.Errorf("o tempo limite deve ser maior que zero")
+	}
+
+	statusFile := km.commandStatusFile()
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+
+	for {
+		if _, err := os.Stat(statusFile); err == nil {
+			return nil
+		} else if !os.IsNotExist(err) {
+			return fmt.Errorf("não foi possível verificar o status do comando: %w", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return fmt.Errorf("tempo limite de %s aguardando o término do comando", timeout)
+		case <-ticker.C:
+		}
+	}
 }
 
 // RemoveComments remove comentários inline (# ...) preservando strings delimitadas por aspas

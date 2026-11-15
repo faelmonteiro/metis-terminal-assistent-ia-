@@ -1004,25 +1004,23 @@ func (m Model) executeAutoToolsCmd(calls []agent.ToolCall) tea.Cmd {
 					}
 				}
 
-				statusFile := "/tmp/metis_last_status"
-				if m.km.WindowID != "" {
-					statusFile = fmt.Sprintf("/tmp/metis_status_%s", m.km.WindowID)
+				if err := m.km.ClearCommandStatus(); err != nil {
+					toolReport.WriteString(fmt.Sprintf("[Erro ao limpar o status anterior do terminal]: %v\n\n", err))
+					continue
 				}
-				_ = os.Remove(statusFile)
 
-				if err := m.km.SendText(cmd, true); err != nil {
+				if err := m.km.SendTextToTerminal(cmd, true); err != nil {
 					toolReport.WriteString(fmt.Sprintf("[Erro ao enviar comando para o Kitty]: %v\n\n", err))
 					continue
 				}
 
-				waited := 0
-				for waited < 120 {
-					if _, err := os.Stat(statusFile); err == nil {
-						time.Sleep(150 * time.Millisecond)
-						break
+				if err := m.km.WaitForCommandStatus(context.Background(), kitty.CommandStatusTimeout); err != nil {
+					toolReport.WriteString(fmt.Sprintf("[Execução autônoma interrompida]: não foi possível confirmar o término do comando %q: %v. O comando pode continuar rodando no terminal; nenhuma outra ação desta etapa será executada.\n", cmd, err))
+					return autoStepDoneMsg{
+						response: toolReport.String(),
+						hasTools: false,
+						tools:    calls,
 					}
-					time.Sleep(100 * time.Millisecond)
-					waited++
 				}
 
 				newScreen := m.km.GetScreenBuffer(m.screenLines)

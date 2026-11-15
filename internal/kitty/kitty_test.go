@@ -1,7 +1,11 @@
 package kitty
 
 import (
+	"context"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 )
 
 func TestRemoveComments(t *testing.T) {
@@ -90,5 +94,26 @@ func TestSendTextEmpty(t *testing.T) {
 	err := km.SendText("   ", false)
 	if err == nil {
 		t.Error("esperava erro ao enviar comando vazio, obteve nil")
+	}
+}
+
+func TestSendTextToTerminalUnavailable(t *testing.T) {
+	km := &KittyManager{}
+	if err := km.SendTextToTerminal("echo teste", true); err == nil {
+		t.Fatal("esperava erro quando o terminal Kitty está indisponível")
+	}
+}
+
+func TestWaitForCommandStatusTimeout(t *testing.T) {
+	windowID := fmt.Sprintf("test-%d", os.Getpid())
+	statusFile := fmt.Sprintf("/tmp/metis_status_%s", windowID)
+	if err := os.Remove(statusFile); err != nil && !os.IsNotExist(err) {
+		t.Fatalf("não foi possível limpar o status de teste: %v", err)
+	}
+	t.Cleanup(func() { _ = os.Remove(statusFile) })
+
+	km := &KittyManager{WindowID: windowID}
+	if err := km.WaitForCommandStatus(context.Background(), 20*time.Millisecond); err == nil {
+		t.Fatal("esperava erro quando o status do comando não é registrado")
 	}
 }

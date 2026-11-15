@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/webview/webview_go"
+	webview "github.com/webview/webview_go"
 
 	"metis-screen/internal/agent"
 	"metis-screen/internal/ai"
@@ -58,7 +58,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 	// Oculta a janela imediatamente para evitar piscar em branco antes do carregamento do DOM
 	hideWindow(w.Window())
 
-	w.SetTitle("METIS • Assistente de Terminal")
+	w.SetTitle("METIS • Assistente  Terminal")
 	w.SetSize(720, 560, webview.HintFixed)
 
 	windowOpacity := cfg.GetWindowOpacity()
