@@ -257,29 +257,40 @@ func Load() *Config {
 	return cfg
 }
 
-func getAllModelsConfigFilePaths(home string) []string {
+// modelsConfigPath é o arquivo único de modelos, o mesmo que o Metis em Python
+// usa (agente/models/storage.py): $METIS_CONFIG_DIR/config_models.json, ou
+// ~/.config/metis/config_models.json.
+//
+// Antes o Metis Screen gravava em até 4 cópias e lia a mais recente pela data.
+// Isso fazia mudanças sumirem (uma cópia velha vencia a nova) e sujava o git do
+// Metis, porque ~/Metis/config_models.json é um arquivo versionado.
+func modelsConfigPath(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("METIS_CONFIG_DIR")); dir != "" {
+		return filepath.Join(dir, "config_models.json")
+	}
 	if home == "" {
 		home = GetUserHome()
 	}
-	candidates := []string{
-		filepath.Join(home, ".config", "metis", "config_models.json"),
+	return filepath.Join(home, ".config", "metis", "config_models.json")
+}
+
+// modelsConfigReadPaths devolve onde ler a configuração: só o arquivo único,
+// se ele existir; senão os locais antigos, para migrar uma instalação velha.
+// Os locais antigos nunca são gravados.
+func modelsConfigReadPaths(home string) []string {
+	if home == "" {
+		home = GetUserHome()
+	}
+	canonical := modelsConfigPath(home)
+	if fi, err := os.Stat(canonical); err == nil && !fi.IsDir() && fi.Size() > 0 {
+		return []string{canonical}
+	}
+	return []string{
+		canonical,
 		filepath.Join(home, "Metis", "config_models.json"),
 		filepath.Join(home, ".local", "share", "metis", "app", "config_models.json"),
 		filepath.Join(home, ".ZSH", "ai", "config_models.json"),
 	}
-	var res []string
-	seen := make(map[string]bool)
-	for _, p := range candidates {
-		realP := p
-		if target, err := filepath.EvalSymlinks(p); err == nil {
-			realP = target
-		}
-		if !seen[realP] {
-			seen[realP] = true
-			res = append(res, realP)
-		}
-	}
-	return res
 }
 
 func getAllEnvFilePaths(home string) []string {
@@ -321,7 +332,7 @@ func getAllLastProviderDirs(home string) []string {
 
 func loadModelsConfigFile() *ModelsConfigFile {
 	home := GetUserHome()
-	candidates := getAllModelsConfigFilePaths(home)
+	candidates := modelsConfigReadPaths(home)
 
 	type fileCandidate struct {
 		path    string
@@ -1509,7 +1520,7 @@ func (c *Config) saveModelsConfigLocked() error {
 		return nil
 	}
 	home := GetUserHome()
-	paths := getAllModelsConfigFilePaths(home)
+	paths := modelsConfigReadPaths(home)
 
 	// Garante que slices nil sejam substituídos por slices vazios antes de serializar,
 	// para evitar "null" no JSON que causa perda de dados de remoção na próxima leitura
@@ -1616,19 +1627,41 @@ func (c *Config) saveModelsConfigLocked() error {
 		return marshalErr
 	}
 
-	// Escreve em TODOS os paths
-	var lastErr error
-	written := false
-	for _, p := range paths {
-		_ = os.MkdirAll(filepath.Dir(p), 0755)
-		if err := os.WriteFile(p, outData, 0600); err != nil {
-			lastErr = err
-			continue
-		}
-		written = true
+	return writeFileAtomic(modelsConfigPath(home), outData, 0600)
+}
+
+// writeFileAtomic grava num temporário da mesma pasta e troca com rename, para
+// que o Metis nunca leia o arquivo pela metade (o Python faz o mesmo).
+// Se o destino for um link, grava no arquivo para onde ele aponta.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	if target, err := filepath.EvalSymlinks(path); err == nil {
+		path = target
 	}
-	if !written && lastErr != nil {
-		return lastErr
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".config_models.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		return err
 	}
 	return nil
 }
@@ -2049,10 +2082,7 @@ func (c *Config) SyncMetisModels() error {
 	}
 	c.mu.RUnlock()
 
-	// 1. Sincroniza modelos baixados no Ollama local se estiver rodando
-	c.syncLocalOllama()
-
-	// 2. Executa manage_models.py sync PRIMEIRO (para harmonizar réplicas sem sobrescrever dados novos de ~/Metis)
+	// 1. Executa manage_models.py sync PRIMEIRO (para harmonizar réplicas sem sobrescrever dados novos de ~/Metis)
 	pyScript := filepath.Join(home, ".ZSH", "ai", "manage_models.py")
 	if _, err := os.Stat(pyScript); err == nil {
 		cmd := exec.Command("python3", pyScript, "sync")
@@ -2060,8 +2090,13 @@ func (c *Config) SyncMetisModels() error {
 		_ = cmd.Run()
 	}
 
-	// 3. Recarrega as configurações atualizadas do disco
+	// 2. Recarrega as configurações atualizadas do disco
 	c.Reload()
+
+	// 3. Só agora junta os modelos baixados no Ollama local. Rodando antes do
+	// Reload, ele gravava a config antiga da memória por cima da que o Metis
+	// acabou de salvar, e servidores/modelos removidos no Metis voltavam.
+	c.syncLocalOllama()
 
 	// 4. Garante modelos canônicos padrão e salva réplicas limpas
 	c.mu.Lock()
