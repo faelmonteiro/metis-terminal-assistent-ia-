@@ -3,6 +3,7 @@ package kitty
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -361,6 +362,11 @@ func (km *KittyManager) GetLastCommandStatus() (cmdName string, exitCode string,
 	return cmdName, exitCode, cmdTime
 }
 
+// ErrCopiedToClipboard indica que o Kitty não estava acessível e o comando foi
+// copiado para a área de transferência em vez de injetado. Antes isso voltava
+// como sucesso, e o botão "Injetar" parecia não fazer nada.
+var ErrCopiedToClipboard = errors.New("terminal Kitty não está acessível; comando copiado para a área de transferência")
+
 // SendText envia código limpo para a janela original do Kitty via stdin com limpeza de prompt (Ctrl+U)
 func (km *KittyManager) SendText(code string, autoEnter bool) error {
 	return km.sendText(code, autoEnter, true)
@@ -379,8 +385,10 @@ func (km *KittyManager) sendText(code string, autoEnter, allowClipboardFallback 
 
 	if km.Socket == "" || !IsSocketAlive(km.Socket) {
 		if allowClipboardFallback {
-			_ = copyClipboard(cleanCode)
-			return nil
+			if err := copyClipboard(cleanCode); err != nil {
+				return fmt.Errorf("terminal Kitty não está acessível e a cópia para a área de transferência falhou: %w", err)
+			}
+			return ErrCopiedToClipboard
 		}
 		return fmt.Errorf("terminal Kitty não está acessível; o comando não foi enviado")
 	}

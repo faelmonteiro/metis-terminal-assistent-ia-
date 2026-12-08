@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -26,7 +27,32 @@ import (
 )
 
 //go:embed assets/index.html
-var indexHTML string
+var indexTemplate string
+
+//go:embed assets/style.css
+var styleCSS string
+
+//go:embed assets/app.js
+var appJS string
+
+// indexHTML é a página completa: index.html com o CSS e o JS embutidos no
+// lugar dos marcadores. Os três ficam em arquivos separados só para facilitar
+// a edição; a webview recebe um HTML único, como antes.
+var indexHTML = buildPage()
+
+func buildPage() string {
+	page := indexTemplate
+	for marker, content := range map[string]string{
+		"/*METIS:style.css*/": styleCSS,
+		"/*METIS:app.js*/":    appJS,
+	} {
+		if !strings.Contains(page, marker) {
+			panic("assets/index.html sem o marcador " + marker)
+		}
+		page = strings.Replace(page, marker, content, 1)
+	}
+	return page
+}
 
 func silenceStderr() func() {
 	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
@@ -58,7 +84,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 	// Oculta a janela imediatamente para evitar piscar em branco antes do carregamento do DOM
 	hideWindow(w.Window())
 
-	w.SetTitle("METIS • Assistente  Terminal")
+	w.SetTitle("METIS • Assistente Terminal")
 	w.SetSize(720, 560, webview.HintFixed)
 
 	windowOpacity := cfg.GetWindowOpacity()
@@ -176,9 +202,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			})
 		})
 	}
-	w.Bind("windowReady", func() {
-		doShowWindow()
-	})
 	w.Bind("goWindowReady", func() {
 		doShowWindow()
 	})
@@ -189,10 +212,10 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		doShowWindow()
 	}()
 
-	// Bindings para o frontend JavaScript (nomes diretos e com prefixo go)
-	w.Bind("close", func() {
-		w.Terminate()
-	})
+	// Funções chamadas pela janela (window.backend em assets/index.html).
+	// Cada uma é registrada UMA vez, com o prefixo "go": sem o prefixo, o nome
+	// colidia com funções da própria página (startQuery, selectTheme, close).
+	// bridge_test.go confere que os dois lados batem.
 	w.Bind("goClose", func() {
 		w.Terminate()
 	})
@@ -209,13 +232,12 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			_ = cmd.Run()
 		}
 	}
-	w.Bind("copyClipboard", copyClipboardFn)
 	w.Bind("goCopyClipboard", copyClipboardFn)
 
 	var confirmMu sync.Mutex
 	var confirmChan chan bool
 
-	w.Bind("resolveConfirm", func(allowed bool) {
+	w.Bind("goResolveConfirm", func(allowed bool) {
 		confirmMu.Lock()
 		defer confirmMu.Unlock()
 		if confirmChan != nil {
@@ -244,27 +266,43 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			stepLimitChan = nil
 		}
 	}
-	w.Bind("resolveStepLimit", resolveStepLimitFn)
 	w.Bind("goResolveStepLimit", resolveStepLimitFn)
 
-	sendKittyFn := func(text string) {
-		cleanText := kitty.RemoveComments(text)
-		if dangerous, warn := security.IsDangerousCommand(cleanText); dangerous {
+	injectKitty := func(cleanText string) {
+		if err := km.SendText(cleanText, false); errors.Is(err, kitty.ErrCopiedToClipboard) {
 			w.Dispatch(func() {
-				warnJSON, _ := json.Marshal(fmt.Sprintf("⚠️ Comando Destrutivo Bloqueado por Segurança:\n%s", warn))
-				w.Eval(fmt.Sprintf("alert(%s);", string(warnJSON)))
+				msgJSON, _ := json.Marshal("📋 O terminal Kitty não está acessível.\nO comando foi copiado para a área de transferência: cole com Ctrl+Shift+V.")
+				w.Eval(fmt.Sprintf("alert(%s);", string(msgJSON)))
 			})
-			return
-		}
-		if err := km.SendText(cleanText, false); err != nil {
+		} else if err != nil {
 			w.Dispatch(func() {
 				errJSON, _ := json.Marshal(fmt.Sprintf("⚠️ Falha ao enviar comando para o Kitty:\n%v", err))
 				w.Eval(fmt.Sprintf("alert(%s);", string(errJSON)))
 			})
 		}
 	}
-	w.Bind("sendKitty", sendKittyFn)
+
+	sendKittyFn := func(text string) {
+		cleanText := kitty.RemoveComments(text)
+		if dangerous, warn := security.IsDangerousCommand(cleanText); dangerous {
+			// Não bloqueia de vez: pede confirmação explícita. O comando só é
+			// digitado no Kitty (sem Enter), então o usuário ainda revisa antes de rodar.
+			w.Dispatch(func() {
+				cmdJSON, _ := json.Marshal(cleanText)
+				warnJSON, _ := json.Marshal(warn)
+				w.Eval(fmt.Sprintf("showInjectConfirm(%s, %s);", string(cmdJSON), string(warnJSON)))
+			})
+			return
+		}
+		injectKitty(cleanText)
+	}
 	w.Bind("goSendKitty", sendKittyFn)
+
+	// Chamado somente depois que o usuário confirmou no modal de segurança.
+	sendKittyConfirmedFn := func(text string) {
+		injectKitty(kitty.RemoveComments(text))
+	}
+	w.Bind("goSendKittyConfirmed", sendKittyConfirmedFn)
 
 	syncScreenFn := func(nLines int) {
 		if nLines <= 0 {
@@ -297,24 +335,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			w.Eval(fmt.Sprintf("setSmartContext(%t, %d, %d, %s, %s);", hasSel, sLines, scLines, string(selJSON), string(screenJSON)))
 		})
 	}
-	w.Bind("syncScreen", syncScreenFn)
 	w.Bind("goSyncScreen", syncScreenFn)
-
-	selectProviderFn := func(name string) {
-		_ = cfg.SaveProvider(name)
-		newP := ai.NewProvider(cfg, name)
-		chatMu.Lock()
-		prov = newP
-		chatMu.Unlock()
-		provListJSON, _ := json.Marshal(cfg.GetProvidersList())
-		w.Dispatch(func() {
-			w.Eval(fmt.Sprintf("setProvider(%q, %q, %q);", newP.Name(), newP.Model(), "testando..."))
-			w.Eval(fmt.Sprintf("setProvidersList(%s);", string(provListJSON)))
-		})
-		testAndDispatchStatus(newP)
-	}
-	w.Bind("selectProvider", selectProviderFn)
-	w.Bind("goSelectProvider", selectProviderFn)
 
 	selectProviderModelFn := func(provider, model string) {
 		_ = cfg.SaveProviderAndModel(provider, model)
@@ -329,7 +350,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		})
 		testAndDispatchStatus(newP)
 	}
-	w.Bind("selectProviderModel", selectProviderModelFn)
 	w.Bind("goSelectProviderModel", selectProviderModelFn)
 
 	removeProviderModelFn := func(provider, model string) {
@@ -348,7 +368,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			}
 		})
 	}
-	w.Bind("removeProviderModel", removeProviderModelFn)
 	w.Bind("goRemoveProviderModel", removeProviderModelFn)
 
 	removeProviderModelsFn := func(provider, modelsJSON string) {
@@ -371,7 +390,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			}
 		})
 	}
-	w.Bind("removeProviderModels", removeProviderModelsFn)
 	w.Bind("goRemoveProviderModels", removeProviderModelsFn)
 
 	addProviderModelFn := func(provider, model string) {
@@ -390,15 +408,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			}
 		})
 	}
-	w.Bind("addProviderModel", addProviderModelFn)
 	w.Bind("goAddProviderModel", addProviderModelFn)
-
-	testProviderConnFn := func(provider, model string) {
-		tempProv := ai.NewProviderForTest(cfg, provider, model)
-		testAndDispatchStatus(tempProv)
-	}
-	w.Bind("testProviderConnection", testProviderConnFn)
-	w.Bind("goTestProviderConnection", testProviderConnFn)
 
 	selectThemeFn := func(themeID string) {
 		_ = cfg.SaveTheme(themeID)
@@ -410,7 +420,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			w.Eval(fmt.Sprintf("setMetisTheme(%s, %d);", string(themeJSON), op))
 		})
 	}
-	w.Bind("selectTheme", selectThemeFn)
 	w.Bind("goSelectTheme", selectThemeFn)
 
 	setWindowOpacityFn := func(opacity int) {
@@ -422,9 +431,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		_ = cfg.SaveWindowOpacity(opacity)
 		applyWindowTransparency(w.Window(), opacity)
 	}
-	w.Bind("saveWindowOpacity", setWindowOpacityFn)
 	w.Bind("goSaveWindowOpacity", setWindowOpacityFn)
-	w.Bind("setWindowOpacity", setWindowOpacityFn)
 	w.Bind("goSetWindowOpacity", setWindowOpacityFn)
 
 	syncMetisFn := func() {
@@ -470,10 +477,7 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			testAndDispatchStatus(newP)
 		}()
 	}
-	w.Bind("syncMetis", syncMetisFn)
 	w.Bind("goSyncMetis", syncMetisFn)
-	w.Bind("syncMetisProviders", syncMetisFn)
-	w.Bind("goSyncMetisProviders", syncMetisFn)
 
 	clearSelectionFn := func() {
 		km.ClearSelection()
@@ -486,7 +490,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			w.Eval("updateRealtimeSelection(false, 0, '');")
 		})
 	}
-	w.Bind("clearSelection", clearSelectionFn)
 	w.Bind("goClearSelection", clearSelectionFn)
 
 	var (
@@ -495,6 +498,50 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		lastIsAuto       bool
 		lastFullResponse string
 	)
+
+	// saveConversation grava o histórico atual em Markdown e devolve a mensagem
+	// para o usuário. Não passa pela IA e não cancela a resposta em andamento.
+	saveConversation := func(command string) string {
+		targetPath := strings.TrimSpace(command)
+		for _, prefix := range []string{"/salvar", "/save", "/export"} {
+			if strings.HasPrefix(targetPath, prefix) {
+				targetPath = strings.TrimSpace(strings.TrimPrefix(targetPath, prefix))
+				break
+			}
+		}
+		if targetPath == "" {
+			home := config.GetUserHome()
+			docsDir := filepath.Join(home, "metis-docs")
+			_ = os.MkdirAll(docsDir, 0755)
+			targetPath = filepath.Join(docsDir, fmt.Sprintf("metis_relatorio_%s.md", time.Now().Format("2006-01-02_150405")))
+		} else if !filepath.IsAbs(targetPath) {
+			cwd, _ := os.Getwd()
+			targetPath = filepath.Join(cwd, targetPath)
+		}
+
+		chatMu.Lock()
+		toSave := conversationHistory
+		if strings.TrimSpace(toSave) == "" {
+			toSave = lastFullResponse
+		}
+		chatMu.Unlock()
+
+		if strings.TrimSpace(toSave) == "" {
+			return "⚠️ Nenhum diagnóstico gerado ainda para salvar. Faça uma consulta primeiro."
+		}
+		_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
+		if err := os.WriteFile(targetPath, []byte(toSave), 0600); err != nil {
+			return fmt.Sprintf("⚠️ Erro ao salvar em %s: %v", targetPath, err)
+		}
+		return fmt.Sprintf("💾 Conversa salva em: %s", targetPath)
+	}
+
+	notifySave := func(msg string) {
+		w.Dispatch(func() {
+			msgJSON, _ := json.Marshal(msg)
+			w.Eval(fmt.Sprintf("showSystemNotice(%s);", string(msgJSON)))
+		})
+	}
 
 	handleStartQuery := func(query string, auto bool) {
 		chatMu.Lock()
@@ -599,47 +646,8 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 			return
 		}
 
-		if strings.HasPrefix(cleanQuery, "/salvar") || strings.HasPrefix(cleanQuery, "/save") || strings.HasPrefix(cleanQuery, "/export") {
-			targetPath := cleanQuery
-			for _, prefix := range []string{"/salvar", "/save", "/export"} {
-				if strings.HasPrefix(targetPath, prefix) {
-					targetPath = strings.TrimSpace(strings.TrimPrefix(targetPath, prefix))
-					break
-				}
-			}
-			if targetPath == "" {
-				home := config.GetUserHome()
-				docsDir := filepath.Join(home, "metis-docs")
-				_ = os.MkdirAll(docsDir, 0755)
-				targetPath = filepath.Join(docsDir, fmt.Sprintf("metis_relatorio_%s.md", time.Now().Format("2006-01-02_150405")))
-			} else if !filepath.IsAbs(targetPath) {
-				cwd, _ := os.Getwd()
-				targetPath = filepath.Join(cwd, targetPath)
-			}
-			_ = os.MkdirAll(filepath.Dir(targetPath), 0755)
-
-			chatMu.Lock()
-			toSave := conversationHistory
-			if strings.TrimSpace(toSave) == "" {
-				toSave = lastFullResponse
-			}
-			chatMu.Unlock()
-
-			var msg string
-			if strings.TrimSpace(toSave) == "" {
-				msg = "\n\n⚠️ **Nenhum diagnóstico gerado ainda para salvar.** Realize uma consulta primeiro.\n"
-			} else {
-				err := os.WriteFile(targetPath, []byte(toSave), 0600)
-				if err != nil {
-					msg = fmt.Sprintf("\n\n⚠️ **Erro ao salvar arquivo em `%s`:** %v\n", targetPath, err)
-				} else {
-					msg = fmt.Sprintf("\n\n💾 **Diagnóstico salvo com sucesso em:**\n`%s`\n", targetPath)
-				}
-			}
-			w.Dispatch(func() {
-				chunkJSON, _ := json.Marshal(msg)
-				w.Eval(fmt.Sprintf("appendResponseChunk(%s);", string(chunkJSON)))
-			})
+		if isSaveCommand(cleanQuery) {
+			notifySave(saveConversation(cleanQuery))
 			return
 		}
 
@@ -985,25 +993,17 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		}()
 	}
 
-	w.Bind("startQuery", handleStartQuery)
 	w.Bind("goStartQuery", handleStartQuery)
-	w.Bind("startQueryBackend", handleStartQuery)
-	w.Bind("clearConversation", func() {
+	w.Bind("goClearConversation", func() {
 		chatMu.Lock()
 		conversationHistory = ""
 		lastFullResponse = ""
 		chatMu.Unlock()
 	})
-	w.Bind("saveReport", func(path string) {
-		if path != "" {
-			handleStartQuery("/salvar "+path, false)
-		} else {
-			handleStartQuery("/salvar", false)
-		}
-	})
-	w.Bind("retryQuery", func() {
-		handleStartQuery("/retry", false)
-	})
+	saveReportFn := func(path string) {
+		notifySave(saveConversation("/salvar " + path))
+	}
+	w.Bind("goSaveReport", saveReportFn)
 	cancelQueryFn := func() {
 		confirmMu.Lock()
 		if confirmChan != nil {
@@ -1022,7 +1022,6 @@ func Run(cfg *config.Config, km *kitty.KittyManager, initialQuery string, cliLin
 		}
 		chatMu.Unlock()
 	}
-	w.Bind("cancelQuery", cancelQueryFn)
 	w.Bind("goCancelQuery", cancelQueryFn)
 
 	host, _ := os.Hostname()
@@ -1116,6 +1115,19 @@ func hasErrorIndicators(text string) bool {
 		if strings.Contains(low, ind) {
 			return true
 		}
+	}
+	return false
+}
+
+// isSaveCommand diz se a entrada é /salvar, /save ou /export (como primeira palavra).
+func isSaveCommand(query string) bool {
+	fields := strings.Fields(query)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "/salvar", "/save", "/export":
+		return true
 	}
 	return false
 }
