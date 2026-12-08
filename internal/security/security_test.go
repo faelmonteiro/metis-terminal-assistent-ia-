@@ -63,35 +63,31 @@ func TestIsRiskyAutoCommand(t *testing.T) {
 		{"sync", false},            // não deve ter falso positivo com "nc "
 		{"async_test", false},
 		{"ls -la", false},
+		// sudo de qualquer tipo pede confirmação
+		{"sudo pacman -Rns pacote", true},
+		{"sudo systemctl restart nginx", true},
+		// gravação em arquivo
+		{"echo x > ~/.zshrc", true},
+		{"echo x >> notas.txt", true},
+		{"cat a.txt | tee b.txt", true},
+		{"sed -i 's/a/b/' arquivo", true},
+		{"sed -Ei 's/a/b/' arquivo", true},
+		{"mv a b", true},
+		{"truncate -s 0 log", true},
+		// redirecionamentos de diagnóstico e '>' entre aspas continuam livres
+		{"ls /x 2>&1", false},
+		{"ls /x 2>/dev/null", false},
+		{"journalctl -n 50 >/dev/null", false},
+		{"awk '$3 > 50' arquivo", false},
+		{"sed -n '1,5p' arquivo", false},
+		{"grep -n \"->\" main.go", false},
+		{"cat x > /dev/sda", true},
 	}
 
 	for _, c := range cases {
 		got, _ := IsRiskyAutoCommand(c.cmd)
 		if got != c.risky {
 			t.Errorf("IsRiskyAutoCommand(%q) = %v; esperado %v", c.cmd, got, c.risky)
-		}
-	}
-}
-
-func TestIsSafeReadCommand(t *testing.T) {
-	cases := []struct {
-		cmd  string
-		safe bool
-	}{
-		{"cat /tmp/test.txt", true},
-		{"ls -la /home", true},
-		{"head -n 5 log.txt", true},
-		{"cat /etc/passwd", false},            // bloqueado por caminho sensível
-		{"head ~/.config/claude/keys", false}, // bloqueado por credencial
-		{"cat ~/.ssh/id_rsa", false},
-		{"cat .env", false},
-		{"rm file.txt", false},
-	}
-
-	for _, c := range cases {
-		got := IsSafeReadCommand(c.cmd)
-		if got != c.safe {
-			t.Errorf("IsSafeReadCommand(%q) = %v; esperado %v", c.cmd, got, c.safe)
 		}
 	}
 }

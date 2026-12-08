@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+// Listas embutidas: valem só quando não existe o arquivo compartilhado
+// comandos_perigosos.conf (ver shared_rules.go).
 var dangerousCmdPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\bmkfs(\.[a-z0-9]+)?\b`),
 	regexp.MustCompile(`(?i)\bdd\s+.*of=/dev/`),
@@ -36,6 +38,24 @@ var riskyAutoPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(iptables\s+-F|ufw\s+disable)\b`),
 	regexp.MustCompile(`(?i)\bcurl\b[^\n]*?(-O\b|--output\b|-o\b|--data\b|-d\b|-X\s*(POST|PUT|DELETE)\b)`),
 	regexp.MustCompile(`(?i)\bwget\b[^\n]*?(-O\b|-qO\b)`),
+	// Qualquer sudo: com a senha em cache, rodaria sem pergunta nenhuma.
+	regexp.MustCompile(`(?i)\bsudo\b`),
+	// Alteram ou substituem arquivos no lugar.
+	regexp.MustCompile(`(?i)\bsed\s+([^|;&\n]*\s)?(-[a-z]*i|--in-place)`),
+	regexp.MustCompile(`(?i)\b(tee|mv|truncate)\b`),
+}
+
+// Redirecionamentos que não gravam em arquivo: 2>&1, >&2, >/dev/null, &>/dev/null.
+var harmlessRedirect = regexp.MustCompile(`[0-9&]?>>?\s*(&[0-9-]|/dev/null\b)`)
+
+// Trechos entre aspas: um '>' ali dentro é texto (ex.: awk '$3 > 50'), não redirecionamento.
+var quotedText = regexp.MustCompile(`'[^']*'|"[^"]*"`)
+
+// writesToFile diz se o comando grava em arquivo com > ou >> (ex.: echo x > ~/.zshrc).
+func writesToFile(cmd string) bool {
+	s := quotedText.ReplaceAllString(cmd, "")
+	s = harmlessRedirect.ReplaceAllString(s, "")
+	return strings.Contains(s, ">")
 }
 
 // IsSensitivePath verifica se o caminho afeta diretórios críticos do sistema ou credenciais.
@@ -164,6 +184,12 @@ func IsDangerousCommand(cmd string) (bool, string) {
 	if isDestructiveRM(trimmed) {
 		return true, fmt.Sprintf("Comando rm recursivo/forçado sobre destino de alto risco %q", trimmed)
 	}
+	if nivel, regra, found := SharedRiskLevel(trimmed); found {
+		if nivel == NivelBloquear {
+			return true, fmt.Sprintf("Comando bloqueado pela lista de comandos perigosos (%s): %s", regra, trimmed)
+		}
+		return false, ""
+	}
 	for _, pattern := range dangerousCmdPatterns {
 		if pattern.MatchString(trimmed) {
 			return true, fmt.Sprintf("Comando potencialmente destrutivo detectado: %s", trimmed)
@@ -184,134 +210,24 @@ func IsRiskyAutoCommand(cmd string) (bool, string) {
 		return true, reason
 	}
 
-	// Checa padrões de risco com fronteiras de palavra (evita falsos positivos como git add ou sync)
+	if writesToFile(trimmed) {
+		return true, "Comando grava em arquivo (redirecionamento > ou >>)"
+	}
+
+	// Checa padrões de risco com fronteiras de palavra (evita falsos positivos como git add ou sync).
+	// Desconta antes 2>&1 e >/dev/null, que não alteram nada.
+	checked := harmlessRedirect.ReplaceAllString(trimmed, "")
+	if nivel, regra, found := SharedRiskLevel(checked); found {
+		if nivel != "" {
+			return true, fmt.Sprintf("Comando com potencial de alteração do sistema (%s)", regra)
+		}
+		return false, ""
+	}
 	for _, p := range riskyAutoPatterns {
-		if p.MatchString(trimmed) {
+		if p.MatchString(checked) {
 			return true, fmt.Sprintf("Comando com potencial de alteração do sistema: %s", p.String())
 		}
 	}
 
 	return false, ""
-}
-
-// IsSafeReadCommand verifica se o comando é puramente de inspeção/leitura
-func IsSafeReadCommand(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
-		return false
-	}
-
-	// Remove comentários de fim de linha
-	if idx := strings.Index(trimmed, "#"); idx != -1 {
-		trimmed = strings.TrimSpace(trimmed[:idx])
-	}
-	if trimmed == "" {
-		return false
-	}
-
-	// Multilinha não é safe read
-	if strings.Contains(trimmed, "\n") {
-		return false
-	}
-
-	// Operadores perigosos (sudo sempre bloqueado)
-	if strings.Contains(trimmed, "sudo ") {
-		return false
-	}
-
-	// Subshell: permitir apenas em comandos seguros conhecidos
-	hasSubshell := strings.Contains(trimmed, "$(") || strings.Contains(trimmed, "`")
-	if hasSubshell {
-		// Extrair primeiro comando antes do pipe/redirect
-		firstCmd := trimmed
-		if idx := strings.IndexAny(trimmed, "|;&"); idx != -1 {
-			firstCmd = trimmed[:idx]
-		}
-		firstWord := strings.Fields(firstCmd)
-		if len(firstWord) > 0 {
-			safeWithSubshell := map[string]bool{
-				"echo": true, "printf": true, "cat": true,
-			}
-			if !safeWithSubshell[firstWord[0]] {
-				return false
-			}
-		} else {
-			return false
-		}
-	}
-
-	// Redirecionamento além de /dev/null
-	if strings.Contains(trimmed, ">") && !strings.Contains(trimmed, ">/dev/null") && !strings.Contains(trimmed, "> /dev/null") {
-		return false
-	}
-
-	// Arquivos sensíveis
-	sensitive := []string{".ssh", ".aws", ".gnupg", ".env", "shadow", "sudoers", "/root", "/etc"}
-	for _, s := range sensitive {
-		if strings.Contains(trimmed, s) {
-			return false
-		}
-	}
-
-	// Lista de binários seguros
-	safeBins := map[string]bool{
-		"ss": true, "netstat": true, "ip": true, "ifconfig": true, "ping": true, "traceroute": true,
-		"host": true, "dig": true, "nslookup": true, "route": true, "ps": true, "pgrep": true,
-		"pidof": true, "uptime": true, "whoami": true, "id": true, "uname": true, "hostname": true,
-		"df": true, "du": true, "free": true, "lsblk": true, "lscpu": true, "lshw": true,
-		"lspci": true, "lsusb": true, "inxi": true, "dmesg": true, "journalctl": true, "which": true,
-		"whereis": true, "type": true, "file": true, "stat": true, "cat": true, "head": true,
-		"tail": true, "grep": true, "egrep": true, "fgrep": true, "awk": true, "cut": true,
-		"wc": true, "sort": true, "uniq": true, "tr": true, "sed": true, "column": true,
-		"echo": true, "printf": true, "ls": true, "eza": true, "tree": true,
-	}
-
-	// Divide pipelines (&&, ||, ;, |)
-	replacer := strings.NewReplacer("&&", "|", "||", "|", ";", "|")
-	normalized := replacer.Replace(trimmed)
-	segments := strings.Split(normalized, "|")
-
-	for _, seg := range segments {
-		seg = strings.TrimSpace(seg)
-		if seg == "" {
-			return false
-		}
-		words := strings.Fields(seg)
-		if len(words) == 0 {
-			return false
-		}
-		bin := filepath.Base(words[0])
-		if bin == "systemctl" {
-			if len(words) < 2 {
-				return false
-			}
-			sub := words[1]
-			switch sub {
-			case "status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files":
-				continue
-			default:
-				return false
-			}
-		}
-		if bin == "find" {
-			if strings.Contains(seg, "-delete") || strings.Contains(seg, "-exec") {
-				return false
-			}
-		}
-		if !safeBins[bin] {
-			return false
-		}
-
-		for _, w := range words[1:] {
-			cleanArg := strings.Trim(w, `"'`)
-			if cleanArg == "" || strings.HasPrefix(cleanArg, "-") {
-				continue
-			}
-			if IsSensitivePath(cleanArg) {
-				return false
-			}
-		}
-	}
-
-	return true
 }
