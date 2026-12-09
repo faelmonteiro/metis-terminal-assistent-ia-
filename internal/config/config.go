@@ -35,7 +35,6 @@ func getCanonicalDefaults() map[string][]string {
 		"OpenRouter": {"liquid/lfm-2.5-2.6b:free", "inclusionai/ling-3.0-flash-fin:free", "poolside/laguna-s-2.1:free", "z-ai/glm-5.2:free", "qwen/qwen3.8-27b:free"},
 		"Ollama":     {"qwen3.5:4b", "qwen3.5:9b", "deepseek-r1:7b", "llama3.2:3b", "qwen2.5-coder:7b"},
 		"OpenAI":     {"gpt-4o-mini", "gpt-4o"},
-		"G4F":        {"gpt-4o-mini", "gpt-4o", "deepseek-r1", "claude-3.5-sonnet", "llama-3.3-70b", "blackboxai", "gemini-2.0-flash", "qwen-2.5-coder-32b"},
 	}
 }
 
@@ -44,6 +43,45 @@ func getCanonicalDefaults() map[string][]string {
 // Once any builtin provider key exists, the set is authoritative: a canonical
 // provider that is absent was deliberately deleted by the user and must NOT be
 // re-injected (the Metis app now does permanent deletes, leaving no tombstone).
+// isLegacyG4F diz se um nome de provedor é o antigo G4F (IA Web gratuita).
+// O G4F foi removido: as respostas viraram propaganda do Copilot em vez de
+// resposta. Configs antigas ainda trazem "g4f", "web" ou o número "2"
+// (no .env e no .last_provider); esses valores são tratados como ausentes.
+func isLegacyG4F(p string) bool {
+	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p)), "custom:") {
+	case "2", "g4f", "web", "web g4f", "web_g4f", "web-g4f", "g4f (web)":
+		return true
+	}
+	return false
+}
+
+// dropLegacyG4F tira do config tudo que ainda aponta para o G4F.
+func dropLegacyG4F(m *ModelsConfigFile) {
+	for k := range m.BuiltinModels {
+		if isLegacyG4F(k) {
+			delete(m.BuiltinModels, k)
+		}
+	}
+	for k := range m.RemovedModels {
+		if isLegacyG4F(k) {
+			delete(m.RemovedModels, k)
+		}
+	}
+	for k := range m.Preferences.ActiveModels {
+		if isLegacyG4F(k) {
+			delete(m.Preferences.ActiveModels, k)
+		}
+	}
+	if isLegacyG4F(m.Preferences.LastActiveProvider) {
+		m.Preferences.LastActiveProvider = ""
+		m.Preferences.LastActiveModel = ""
+	}
+	if isLegacyG4F(m.ActiveProvider) {
+		m.ActiveProvider = ""
+		m.ActiveModel = ""
+	}
+}
+
 func isVirginBuiltinModels(b map[string][]string) bool {
 	return len(b) == 0
 }
@@ -204,7 +242,6 @@ type Config struct {
 	OpenRouterModel    string
 	OpenAIKey          string
 	OpenAIModel        string
-	G4FModel           string
 	DefaultScreenLines int
 	MaxSteps           int
 	MaxContextTurns    int
@@ -233,7 +270,6 @@ func Load() *Config {
 		OpenRouterModel:    getEnvOrDefault("OPENROUTER_MODEL", "inclusionai/ling-3.0-flash-fin:free"),
 		OpenAIKey:          os.Getenv("OPENAI_API_KEY"),
 		OpenAIModel:        getEnvOrDefault("OPENAI_MODEL", "gpt-4o-mini"),
-		G4FModel:           getEnvOrDefault("G4F_MODEL", "gpt-4o"),
 		DefaultScreenLines: getEnvIntOrDefault("DEFAULT_SCREEN_LINES", 30),
 		MaxSteps:           getEnvIntOrDefault("AI_AUTO_MAX_STEPS", 6),
 		MaxContextTurns:    getEnvIntOrDefault("MAX_CONTEXT_TURNS", 5),
@@ -378,7 +414,9 @@ func loadModelsConfigFile() *ModelsConfigFile {
 					}
 				}
 
-				// Consolida chaves legado/variantes em BuiltinModels (ex: "web g4f" -> "G4F")
+				dropLegacyG4F(&m)
+
+				// Consolida chaves legado/variantes em BuiltinModels (ex: "open router" -> "OpenRouter")
 				for k, list := range m.BuiltinModels {
 					canonK := providerToCanonicalKey(k)
 					if canonK != k && canonK != "" {
@@ -638,7 +676,6 @@ func (c *Config) GetProvidersList() []ProviderItem {
 	defer c.mu.RUnlock()
 
 	m := c.ModelsConfig
-	g4fModel := c.G4FModel
 	ollamaModel := c.OllamaModel
 	geminiModel := c.GeminiModel
 	groqModel := c.GroqModel
@@ -735,7 +772,6 @@ func (c *Config) GetProvidersList() []ProviderItem {
 	nvidiaModels := getModelList("NVIDIA", []string{"meta/llama-3.2-11b-vision-instruct", "meta/llama-3.2-90b-vision-instruct"})
 	openRouterModels := getModelList("OpenRouter", []string{"liquid/lfm-2.5-2.6b:free", "inclusionai/ling-3.0-flash-fin:free", "poolside/laguna-s-2.1:free", "z-ai/glm-5.2:free", "qwen/qwen3.8-27b:free"})
 	ollamaModels := getModelList("Ollama", []string{"llama3.2:3b", "qwen2.5-coder:7b", "qwen3.5:9b", "deepseek-r1:7b"})
-	g4fModels := getModelList("G4F", []string{"gpt-4o", "gpt-4o-mini", "deepseek-r1", "llama-3.3-70b"})
 
 	sanitizeActiveModel := func(curActive string, models []string) string {
 		if len(models) == 0 {
@@ -750,7 +786,6 @@ func (c *Config) GetProvidersList() []ProviderItem {
 	}
 
 	ollamaModel = sanitizeActiveModel(ollamaModel, ollamaModels)
-	g4fModel = sanitizeActiveModel(g4fModel, g4fModels)
 	geminiModel = sanitizeActiveModel(geminiModel, geminiModels)
 	groqModel = sanitizeActiveModel(groqModel, groqModels)
 	nvidiaModel = sanitizeActiveModel(nvidiaModel, nvidiaModels)
@@ -799,7 +834,6 @@ func (c *Config) GetProvidersList() []ProviderItem {
 	}
 
 	addBuiltin("ollama", "Ollama Local", "🤖", "OLLAMA_MODEL", ollamaModel, ollamaModels)
-	addBuiltin("g4f", "Web G4F", "🌍", "G4F_MODEL", g4fModel, g4fModels)
 	addBuiltin("gemini", "Gemini", "✨", "GEMINI_MODEL", geminiModel, geminiModels)
 	addBuiltin("groq", "Groq", "🚀", "GROQ_MODEL", groqModel, groqModels)
 	addBuiltin("nvidia", "NVIDIA", "🟢", "NVIDIA_MODEL", nvidiaModel, nvidiaModels)
@@ -876,7 +910,6 @@ func (c *Config) Reload() {
 	c.OpenRouterModel = getEnvOrDefault("OPENROUTER_MODEL", "inclusionai/ling-3.0-flash-fin:free")
 	c.OpenAIKey = os.Getenv("OPENAI_API_KEY")
 	c.OpenAIModel = getEnvOrDefault("OPENAI_MODEL", "gpt-4o-mini")
-	c.G4FModel = getEnvOrDefault("G4F_MODEL", "gpt-4o")
 	c.AutoAllowMultiline = getEnvBoolOrDefault("AI_AUTO_ALLOW_MULTILINE", false)
 
 	// Atualiza o provedor ativo
@@ -890,18 +923,27 @@ func (c *Config) GetSavedProvider() string {
 	return c.getSavedProviderLocked()
 }
 
+// getSavedProviderLocked devolve o provedor escolhido por último.
+//
+// A ordem importa: last_active_provider vem primeiro porque é a única chave
+// que TODOS gravam na troca (a janela do Metis, o Ctrl+G do terminal e este
+// programa). O .last_provider vinha primeiro, mas a página de Oráculos do
+// Metis não o atualiza: trocar para a Groq lá deixava o arquivo com o
+// provedor antigo e o Metis Screen abria sempre nele, regravando-o no config.
+// Valor de provedor removido (o G4F) normaliza para "" e é pulado.
 func (c *Config) getSavedProviderLocked() string {
+	var candidatos []string
+	if c.ModelsConfig != nil {
+		candidatos = append(candidatos, c.ModelsConfig.Preferences.LastActiveProvider, c.ModelsConfig.ActiveProvider)
+	}
 	if data, err := os.ReadFile(c.ActiveProviderFile); err == nil {
-		p := strings.TrimSpace(string(data))
-		if p != "" {
-			return normalizeProvider(p)
+		candidatos = append(candidatos, string(data))
+	}
+	candidatos = append(candidatos, os.Getenv("DEFAULT_PROVIDER"))
+	for _, p := range candidatos {
+		if norm := normalizeProvider(p); norm != "" {
+			return norm
 		}
-	}
-	if c.ModelsConfig != nil && c.ModelsConfig.ActiveProvider != "" {
-		return normalizeProvider(c.ModelsConfig.ActiveProvider)
-	}
-	if def := os.Getenv("DEFAULT_PROVIDER"); def != "" {
-		return normalizeProvider(def)
 	}
 	return "groq"
 }
@@ -934,10 +976,6 @@ func (c *Config) getActiveModelForProviderLocked(prov string) string {
 	case "ollama":
 		if c.OllamaModel != "" {
 			return c.OllamaModel
-		}
-	case "g4f":
-		if c.G4FModel != "" {
-			return c.G4FModel
 		}
 	case "openai":
 		if c.OpenAIModel != "" {
@@ -977,8 +1015,6 @@ func (c *Config) setActiveModelForProviderLocked(prov, model string) {
 		c.OpenRouterModel = model
 	case "ollama":
 		c.OllamaModel = model
-	case "g4f":
-		c.G4FModel = model
 	case "openai":
 		c.OpenAIModel = model
 	}
@@ -1207,8 +1243,17 @@ func (c *Config) applyActiveModelsLocked() {
 		}
 	}
 
+	// 2b. O último modelo escolhido (last_active_*) vence: é gravado em toda
+	//     troca, inclusive pela janela do Metis, que não mexe em active_models.
+	normLast := normalizeProvider(c.ModelsConfig.Preferences.LastActiveProvider)
+	lastModel := c.ModelsConfig.Preferences.LastActiveModel
+	if normLast != "" && lastModel != "" && c.isModelValidForProviderLocked(normLast, lastModel) {
+		c.setActiveModelForProviderLocked(normLast, lastModel)
+		c.ModelsConfig.Preferences.ActiveModels[normLast] = lastModel
+	}
+
 	// 3. Valida todos os provedores padrão para garantir que nenhum tenha modelo vazio ou inválido
-	for _, p := range []string{"ollama", "g4f", "gemini", "groq", "nvidia", "openrouter"} {
+	for _, p := range []string{"ollama", "gemini", "groq", "nvidia", "openrouter"} {
 		cur := c.getActiveModelForProviderLocked(p)
 		if !c.isModelValidForProviderLocked(p, cur) {
 			if first := c.getFirstValidModelForProviderLocked(p); first != "" {
@@ -1226,7 +1271,7 @@ func (c *Config) applyActiveModelsLocked() {
 	// 4. Valida servidores customizados
 	for i, srv := range c.ModelsConfig.CustomServers {
 		sid := normalizeProvider(srv.ID)
-		if sid == "groq" || sid == "gemini" || sid == "nvidia" || sid == "openrouter" || sid == "ollama" || sid == "g4f" {
+		if sid == "groq" || sid == "gemini" || sid == "nvidia" || sid == "openrouter" || sid == "ollama" {
 			c.ModelsConfig.CustomServers[i].ModeloAtual = c.getActiveModelForProviderLocked(sid)
 			continue
 		}
@@ -1247,7 +1292,7 @@ func (c *Config) applyActiveModelsLocked() {
 	// 5. Garante que c.ModelsConfig.ActiveModel reflita o modelo real do provedor ativo atual
 	activeM := c.getActiveModelForProviderLocked(c.Provider)
 	if activeM == "" || !c.isModelValidForProviderLocked(c.Provider, activeM) {
-		for _, p := range []string{"groq", "gemini", "nvidia", "openrouter", "ollama", "g4f"} {
+		for _, p := range []string{"groq", "gemini", "nvidia", "openrouter", "ollama"} {
 			if m := c.getFirstValidModelForProviderLocked(p); m != "" {
 				c.Provider = p
 				activeM = m
@@ -1277,7 +1322,7 @@ func (c *Config) applyActiveModelsLocked() {
 	finalActiveModel := c.getActiveModelForProviderLocked(c.Provider)
 	if finalActiveModel == "" || !c.isModelValidForProviderLocked(c.Provider, finalActiveModel) {
 		// Provider ativo perdeu seu modelo, tentar fallback
-		for _, p := range []string{"groq", "gemini", "nvidia", "openrouter", "ollama", "g4f"} {
+		for _, p := range []string{"groq", "gemini", "nvidia", "openrouter", "ollama"} {
 			if m := c.getFirstValidModelForProviderLocked(p); m != "" {
 				c.Provider = p
 				c.setActiveModelForProviderLocked(p, m)
@@ -1506,8 +1551,6 @@ func providerToCanonicalKey(p string) string {
 		return "OpenRouter"
 	case "ollama", "local", "ollama local", "ollama_local", "ollama-local":
 		return "Ollama"
-	case "g4f", "web", "web g4f", "web_g4f", "web-g4f", "g4f (web)":
-		return "G4F"
 	case "openai", "chatgpt", "open ai", "open_ai", "open-ai":
 		return "OpenAI"
 	default:
@@ -2003,7 +2046,7 @@ func (c *Config) fallbackActiveModelLocked(provider, removedModel string) {
 
 		// Se o provedor ativo atual ficou sem nenhum modelo, faz fallback para outro provedor válido
 		if strings.EqualFold(c.Provider, norm) && newActive == "" {
-			for _, p := range []string{"groq", "gemini", "nvidia", "ollama", "g4f"} {
+			for _, p := range []string{"groq", "gemini", "nvidia", "ollama"} {
 				if m := c.getFirstValidModelForProviderLocked(p); m != "" {
 					c.Provider = p
 					if c.ModelsConfig != nil {
@@ -2044,8 +2087,6 @@ func getEnvVarForProvider(norm string) string {
 		return "OPENROUTER_MODEL"
 	case "ollama":
 		return "OLLAMA_MODEL"
-	case "g4f":
-		return "G4F_MODEL"
 	case "openai":
 		return "OPENAI_MODEL"
 	default:
@@ -2247,8 +2288,6 @@ func providerToNum(p string) string {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case "ollama", "local", "ollama local", "ollama_local", "1":
 		return "1"
-	case "g4f", "web", "web g4f", "web_g4f", "2":
-		return "2"
 	case "gemini", "google", "3":
 		return "3"
 	case "groq", "4":
@@ -2270,8 +2309,6 @@ func providerToLabel(p string) string {
 	switch strings.ToLower(strings.TrimSpace(p)) {
 	case "ollama", "local", "ollama local", "ollama_local", "1":
 		return "Local: Ollama"
-	case "g4f", "web", "web g4f", "web_g4f", "2":
-		return "Web: G4F"
 	case "gemini", "google", "3":
 		return "API: Gemini"
 	case "groq", "4":
@@ -2317,11 +2354,12 @@ func normalizeProvider(p string) string {
 	if strings.HasPrefix(p, "custom:") {
 		p = strings.TrimPrefix(p, "custom:")
 	}
+	if isLegacyG4F(p) {
+		return ""
+	}
 	switch p {
 	case "1", "ollama", "local", "ollama local", "ollama_local":
 		return "ollama"
-	case "2", "g4f", "web", "web g4f", "web_g4f":
-		return "g4f"
 	case "3", "gemini", "google":
 		return "gemini"
 	case "4", "groq":

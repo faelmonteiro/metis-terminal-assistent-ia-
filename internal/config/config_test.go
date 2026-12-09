@@ -119,7 +119,7 @@ func TestConfigReload(t *testing.T) {
 	for _, p := range provs {
 		ids[p.ID] = true
 	}
-	for _, expected := range []string{"g4f", "ollama", "gemini", "groq", "nvidia", "openrouter"} {
+	for _, expected := range []string{"ollama", "gemini", "groq", "nvidia", "openrouter"} {
 		if !ids[expected] {
 			t.Errorf("expected %s to be present in providers list after reload", expected)
 		}
@@ -415,9 +415,6 @@ func TestProviderAliasesAndKeyConsolidation(t *testing.T) {
 	t.Setenv("HOME", tempHome)
 
 	// Testa variações de nomes de provedores
-	if providerToCanonicalKey("web g4f") != "G4F" {
-		t.Errorf("expected G4F, got %s", providerToCanonicalKey("web g4f"))
-	}
 	if providerToCanonicalKey("ollama local") != "Ollama" {
 		t.Errorf("expected Ollama, got %s", providerToCanonicalKey("ollama local"))
 	}
@@ -425,8 +422,11 @@ func TestProviderAliasesAndKeyConsolidation(t *testing.T) {
 		t.Errorf("expected OpenRouter, got %s", providerToCanonicalKey("open router"))
 	}
 
-	if normalizeProvider("web g4f") != "g4f" {
-		t.Errorf("expected g4f, got %s", normalizeProvider("web g4f"))
+	// O G4F foi removido: nomes antigos dele contam como "nenhum provedor".
+	for _, legado := range []string{"web g4f", "g4f", "2", "custom:g4f"} {
+		if got := normalizeProvider(legado); got != "" {
+			t.Errorf("normalizeProvider(%q) = %q, expected empty (G4F removido)", legado, got)
+		}
 	}
 	if normalizeProvider("ollama local") != "ollama" {
 		t.Errorf("expected ollama, got %s", normalizeProvider("ollama local"))
@@ -435,9 +435,6 @@ func TestProviderAliasesAndKeyConsolidation(t *testing.T) {
 		t.Errorf("expected openrouter, got %s", normalizeProvider("open router"))
 	}
 
-	if providerToNum("web g4f") != "2" {
-		t.Errorf("expected 2, got %s", providerToNum("web g4f"))
-	}
 	if providerToNum("ollama local") != "1" {
 		t.Errorf("expected 1, got %s", providerToNum("ollama local"))
 	}
@@ -453,7 +450,6 @@ func TestRemovedModelsPersistAcrossNewLoad(t *testing.T) {
 	// 1. Inicializa config e remove modelos em provedores diferentes
 	cfg := Load()
 	_ = cfg.RemoveModel("ollama", "llama3.2:3b")
-	_ = cfg.RemoveModel("g4f", "gpt-4o")
 
 	// 2. Simula fechar e reabrir o programa (chama Load() do zero lendo do disco)
 	cfgReopened := Load()
@@ -463,13 +459,6 @@ func TestRemovedModelsPersistAcrossNewLoad(t *testing.T) {
 			for _, m := range p.Models {
 				if m == "llama3.2:3b" {
 					t.Errorf("llama3.2:3b reappeared after program reopened!")
-				}
-			}
-		}
-		if p.ID == "g4f" {
-			for _, m := range p.Models {
-				if m == "gpt-4o" {
-					t.Errorf("gpt-4o reappeared after program reopened!")
 				}
 			}
 		}
@@ -486,13 +475,6 @@ func TestRemovedModelsPersistAcrossNewLoad(t *testing.T) {
 			for _, m := range p.Models {
 				if m == "llama3.2:3b" {
 					t.Errorf("llama3.2:3b reappeared after SyncMetisModels!")
-				}
-			}
-		}
-		if p.ID == "g4f" {
-			for _, m := range p.Models {
-				if m == "gpt-4o" {
-					t.Errorf("gpt-4o reappeared after SyncMetisModels!")
 				}
 			}
 		}
@@ -526,19 +508,19 @@ func TestCrossProviderModelContaminationPrevented(t *testing.T) {
 	configMetisDir := filepath.Join(tempHome, ".config", "metis")
 	_ = os.MkdirAll(configMetisDir, 0755)
 
-	// Simula arquivo onde o groq estava ativo com qwen/qwen3.8-27b
+	// O groq estava ativo com qwen/qwen3.8-27b (active_provider antigo), e o
+	// usuário trocou para o openrouter: quem troca grava last_active_*.
 	jsonContent := `{
 		"active_provider": "groq",
 		"active_model": "qwen/qwen3.8-27b",
 		"preferences": {
-			"last_active_provider": "groq",
-			"last_active_model": "qwen/qwen3.8-27b"
+			"last_active_provider": "openrouter"
 		}
 	}`
 	_ = os.WriteFile(filepath.Join(configMetisDir, "config_models.json"), []byte(jsonContent), 0600)
 
-	// Mas o arquivo .last_provider indica que o usuário agora escolheu openrouter
-	_ = os.WriteFile(filepath.Join(configMetisDir, ".last_provider"), []byte("openrouter\n"), 0644)
+	// O .last_provider ficou com o provedor velho (a janela do Metis não o grava)
+	_ = os.WriteFile(filepath.Join(configMetisDir, ".last_provider"), []byte("4\n"), 0644)
 
 	cfg := Load()
 
@@ -894,7 +876,6 @@ func TestDeletedBuiltinProviderNotResurrectedBySync(t *testing.T) {
   "active_provider": "groq",
   "active_model": "openai/gpt-oss-120b",
   "builtin_models": {
-    "G4F": ["gpt-4o", "gpt-4o-mini"],
     "Ollama": ["llama3.2:3b"]
   },
   "custom_servers": [
@@ -931,7 +912,7 @@ func TestDeletedBuiltinProviderNotResurrectedBySync(t *testing.T) {
 		}
 	}
 	// O que o usuário mantém deve continuar aparecendo
-	for _, kept := range []string{"g4f", "ollama", "groq"} {
+	for _, kept := range []string{"ollama", "groq"} {
 		if !present[kept] {
 			t.Errorf("expected kept provider %q to be present after sync", kept)
 		}
@@ -951,5 +932,74 @@ func TestDeletedBuiltinProviderNotResurrectedBySync(t *testing.T) {
 		if _, ok := bm[deleted]; ok {
 			t.Errorf("deleted builtin provider %q was written back to disk by sync", deleted)
 		}
+	}
+}
+
+// Troca feita na janela do Metis (Python) grava só last_active_* no JSON:
+// o Metis Screen tem que abrir nela, não no G4F antigo do .last_provider/.env.
+func TestTrocaNoMetisVenceLastProviderVelhoDoG4F(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("DEFAULT_PROVIDER", "2")
+
+	dir := filepath.Join(tempHome, ".config", "metis")
+	_ = os.MkdirAll(dir, 0755)
+	jsonContent := `{
+  "active_provider": "g4f",
+  "active_model": "gpt-4o",
+  "builtin_models": {
+    "G4F": ["gpt-4o-mini", "gpt-4o"],
+    "Ollama": ["llama3.2:3b"]
+  },
+  "custom_servers": [
+    {"id": "groq", "nome": "Groq", "base_url": "https://api.groq.com/openai/v1",
+     "modelo_atual": "qwen/qwen3.8-27b", "modelos": ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]}
+  ],
+  "preferences": {
+    "last_active_provider": "custom:groq",
+    "last_active_model": "openai/gpt-oss-120b",
+    "active_models": {"g4f": "gpt-4o", "groq": "qwen/qwen3.8-27b"}
+  }
+}`
+	_ = os.WriteFile(filepath.Join(dir, "config_models.json"), []byte(jsonContent), 0600)
+	_ = os.WriteFile(filepath.Join(dir, ".last_provider"), []byte("2\n"), 0644)
+
+	cfg := Load()
+	if cfg.Provider != "groq" {
+		t.Fatalf("expected provider groq, got %q", cfg.Provider)
+	}
+	if got := cfg.GetActiveModelForProvider("groq"); got != "openai/gpt-oss-120b" {
+		t.Errorf("expected groq model openai/gpt-oss-120b, got %q", got)
+	}
+	for _, p := range cfg.GetProvidersList() {
+		if strings.EqualFold(p.ID, "g4f") {
+			t.Errorf("G4F ainda aparece na lista de provedores")
+		}
+	}
+	if _, ok := cfg.ModelsConfig.BuiltinModels["G4F"]; ok {
+		t.Errorf("G4F ainda está em builtin_models")
+	}
+	if _, ok := cfg.ModelsConfig.Preferences.ActiveModels["g4f"]; ok {
+		t.Errorf("g4f ainda está em active_models")
+	}
+}
+
+// Sem nenhuma escolha válida salva (só o G4F antigo), cai num provedor que existe.
+func TestSoG4FSalvoCaiEmProvedorValido(t *testing.T) {
+	tempHome := t.TempDir()
+	t.Setenv("HOME", tempHome)
+	t.Setenv("DEFAULT_PROVIDER", "2")
+
+	dir := filepath.Join(tempHome, ".config", "metis")
+	_ = os.MkdirAll(dir, 0755)
+	_ = os.WriteFile(filepath.Join(dir, "config_models.json"), []byte(`{
+  "builtin_models": {"G4F": ["gpt-4o"], "Ollama": ["llama3.2:3b"]},
+  "preferences": {"last_active_provider": "g4f", "last_active_model": "gpt-4o"}
+}`), 0600)
+	_ = os.WriteFile(filepath.Join(dir, ".last_provider"), []byte("2\n"), 0644)
+
+	cfg := Load()
+	if cfg.Provider == "" || isLegacyG4F(cfg.Provider) {
+		t.Fatalf("provider should not be G4F/empty, got %q", cfg.Provider)
 	}
 }

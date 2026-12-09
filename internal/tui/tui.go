@@ -167,7 +167,7 @@ func NewModel(cfg *config.Config, km *kitty.KittyManager, initialQuery string, c
 		spinner:     sp,
 		viewport:    vp,
 		menuActions: actions,
-		provItems:   []string{"groq", "gemini", "ollama", "openrouter", "nvidia", "openai", "g4f"},
+		provItems:   []string{"groq", "gemini", "ollama", "openrouter", "nvidia", "openai"},
 		width:       80,
 		height:      24,
 	}

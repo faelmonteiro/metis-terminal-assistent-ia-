@@ -84,8 +84,7 @@
     let loadedProviders = (window.__INITIAL_PROVIDERS_LIST__ && Array.isArray(window.__INITIAL_PROVIDERS_LIST__) && window.__INITIAL_PROVIDERS_LIST__.length > 0)
       ? window.__INITIAL_PROVIDERS_LIST__
       : [
-          { id: "g4f", num: "1", name: "Web G4F", icon: "🌍", active_model: "gpt-4o", models: ["gpt-4o", "gpt-4o-mini", "deepseek-r1", "llama-3.3-70b", "qwen-2.5-coder-32b"] },
-          { id: "ollama", num: "2", name: "Ollama Local", icon: "🤖", active_model: "llama3.2:3b", models: ["llama3.2:3b", "llama3.2-vision:11b", "qwen3.5:9b", "qwen3.5:4b", "qwen2.5-coder:7b"] },
+          { id: "ollama", num: "1", name: "Ollama Local", icon: "🤖", active_model: "llama3.2:3b", models: ["llama3.2:3b", "llama3.2-vision:11b", "qwen3.5:9b", "qwen3.5:4b", "qwen2.5-coder:7b"] },
           { id: "gemini", num: "3", name: "Gemini", icon: "✨", active_model: "gemini-2.0-flash", models: ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"] },
           { id: "groq", num: "4", name: "Groq", icon: "🚀", active_model: "qwen/qwen3.8-27b", models: ["qwen/qwen3.8-27b", "llama-3.3-70b-versatile"] },
           { id: "nvidia", num: "5", name: "NVIDIA", icon: "🟢", active_model: "meta/llama-3.2-11b-vision-instruct", models: ["meta/llama-3.2-11b-vision-instruct", "meta/llama-3.2-90b-vision-instruct"] },
@@ -216,11 +215,11 @@
         }
       },
       {
-        getTitle: () => "🤖 IA LOCAL E WEB (OFFLINE & BRIDGE)",
-        getDesc: () => "Escolha entre execução 100% privada no Ollama ou busca online pelo G4F.",
-        getBtn: () => "Escolher IA Local / Web [Enter]",
+        getTitle: () => "🤖 IA LOCAL (OFFLINE)",
+        getDesc: () => "Execução 100% privada no Ollama, sem internet.",
+        getBtn: () => "Escolher IA Local [Enter]",
         renderContent: () => {
-          return `<div style="overflow-y:auto; flex:1; min-height:0;">• <span style="color:var(--accent-gold); font-weight:700;">🤖 Ollama Local:</span> <span style="color:var(--accent-cyan);">${escapeHtml(getProviderModel('ollama'))}</span> (100% Offline)<br/>• <span style="color:#34d399; font-weight:700;">🌍 Web G4F:</span> <span style="color:var(--accent-cyan);">${escapeHtml(getProviderModel('g4f'))}</span> (Bridge Web Gratuito)<br/>• <span style="color:var(--fg-sub);">Privacidade:</span> Ollama processa localmente sem internet<br/>• <span style="color:var(--fg-sub);">Fallback:</span> Se a Web falhar, chaveia automaticamente para o Ollama</div>`;
+          return `<div style="overflow-y:auto; flex:1; min-height:0;">• <span style="color:var(--accent-gold); font-weight:700;">🤖 Ollama Local:</span> <span style="color:var(--accent-cyan);">${escapeHtml(getProviderModel('ollama'))}</span> (100% Offline)<br/>• <span style="color:var(--fg-sub);">Privacidade:</span> Ollama processa localmente sem internet</div>`;
         }
       },
       {
@@ -773,8 +772,7 @@
       grid.innerHTML = '';
 
       const localWebProvs = [
-        loadedProviders.find(p => p.id === 'g4f') || { id: "g4f", num: "1", name: "Web G4F", icon: "🌍", active_model: "gpt-4o", models: ["gpt-4o", "gpt-4o-mini", "deepseek-r1"] },
-        loadedProviders.find(p => p.id === 'ollama') || { id: "ollama", num: "2", name: "Ollama Local", icon: "🤖", active_model: "llama3.2:3b", models: ["llama3.2:3b", "qwen2.5-coder:7b"] }
+        loadedProviders.find(p => p.id === 'ollama') || { id: "ollama", num: "1", name: "Ollama Local", icon: "🤖", active_model: "llama3.2:3b", models: ["llama3.2:3b", "qwen2.5-coder:7b"] }
       ];
 
       localWebProvs.forEach((p, idx) => {

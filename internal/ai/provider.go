@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -142,11 +141,6 @@ func NewProvider(cfg *config.Config, providerName string) Provider {
 			baseURL: "https://api.openai.com/v1/chat/completions",
 			apiKey:  cfg.OpenAIKey,
 			model:   cfg.OpenAIModel,
-		}
-	case "g4f", "web", "web g4f", "web_g4f":
-		return &PythonBridgeProvider{
-			name:  "Web G4F",
-			model: cfg.G4FModel,
 		}
 	case "ollama", "local", "ollama local", "ollama_local":
 		return &OllamaProvider{
@@ -707,112 +701,5 @@ func (g *GeminiProvider) AskStream(ctx context.Context, systemPrompt, userPrompt
 		return fmt.Errorf("Gemini não retornou dados para o modelo '%s'", g.model)
 	}
 
-	return nil
-}
-
-// -----------------------------------------------------------------------------
-// Python Bridge Provider (Fallback para G4F ou scripts legados)
-// -----------------------------------------------------------------------------
-type PythonBridgeProvider struct {
-	name  string
-	model string
-}
-
-func (p *PythonBridgeProvider) Name() string  { return p.name }
-func (p *PythonBridgeProvider) Model() string { return p.model }
-
-func getPythonBin() string {
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		home + "/Metis/.venv/bin/python",
-		home + "/metis-suite/venv/bin/python",
-		home + "/.ZSH/ai/venv/bin/python",
-	}
-	for _, c := range candidates {
-		if fi, err := os.Stat(c); err == nil && !fi.IsDir() && fi.Mode()&0111 != 0 {
-			return c
-		}
-	}
-	if py, err := exec.LookPath("python3"); err == nil {
-		return py
-	}
-	return "python3"
-}
-
-func getG4FScript() string {
-	home, _ := os.UserHomeDir()
-	candidates := []string{
-		home + "/.ZSH/ai/g4f_ask.py",
-		home + "/metis-suite/zsh/g4f_ask.py",
-		home + "/Metis/g4f_ask.py",
-	}
-	for _, c := range candidates {
-		if fi, err := os.Stat(c); err == nil && !fi.IsDir() {
-			return c
-		}
-	}
-	return ""
-}
-
-func (p *PythonBridgeProvider) TestConnection(ctx context.Context) (int, error) {
-	start := time.Now()
-	pyBin := getPythonBin()
-	cmd := exec.CommandContext(ctx, pyBin, "-c", "import g4f; print('ok')")
-	if err := cmd.Run(); err != nil {
-		return 0, fmt.Errorf("módulo Python 'g4f' não encontrado no interpretador %s", pyBin)
-	}
-	latency := int(time.Since(start).Milliseconds())
-	return latency, nil
-}
-
-func (p *PythonBridgeProvider) AskStream(ctx context.Context, systemPrompt, userPrompt string, outCh chan<- string) error {
-	fullPrompt := userPrompt
-	if systemPrompt != "" {
-		fullPrompt = systemPrompt + "\n\n" + userPrompt
-	}
-
-	model := p.model
-	if model == "" {
-		model = "gpt-4o"
-	}
-
-	pyBin := getPythonBin()
-	g4fScript := getG4FScript()
-
-	var cmd *exec.Cmd
-	if g4fScript != "" {
-		cmd = exec.CommandContext(ctx, pyBin, g4fScript, model)
-	} else {
-		cmd = exec.CommandContext(ctx, pyBin, "-c", `
-import sys
-try:
-    from g4f.client import Client
-    client = Client()
-    model = sys.argv[1]
-    prompt = sys.stdin.read()
-    response = client.chat.completions.create(model=model, messages=[{"role": "user", "content": prompt}])
-    print(response.choices[0].message.content)
-except Exception as e:
-    print(f"Erro G4F: {e}", file=sys.stderr)
-    sys.exit(1)
-`, model)
-	}
-	cmd.Stdin = strings.NewReader(fullPrompt)
-
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("falha na ponte Python G4F (%s): %s", model, strings.TrimSpace(string(out)))
-	}
-
-	outStr := strings.TrimSpace(string(out))
-	if outStr == "" {
-		return fmt.Errorf("G4F não retornou resposta para o modelo '%s'", model)
-	}
-
-	select {
-	case outCh <- outStr:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 	return nil
 }
